@@ -31,7 +31,13 @@ def store_file_locally(source_path: str, employee_id: str) -> dict:
     ext = os.path.splitext(source_path)[1].lower()
     if not ext:
         ext = ".jpg"
-    filename = f"emp_{employee_id}_{uuid.uuid4().hex[:8]}{ext}"
+    
+    # Strip non-digits just in case string variations leak into registration filenames
+    clean_id = "".join(filter(str.isdigit, str(employee_id)))
+    if not clean_id:
+        clean_id = str(employee_id)
+        
+    filename = f"emp_{clean_id}_{uuid.uuid4().hex[:8]}{ext}"
     dest_path = os.path.join(STORAGE_DIR, filename)
     shutil.copy2(source_path, dest_path)
     return {"success": True, "filename": filename, "path": dest_path}
@@ -85,26 +91,39 @@ def find_employee_face(employee_id: str) -> dict:
     """
     Find the stored face image for an employee by employee ID.
     Looks for files matching emp_{employee_id}_*.jpg|jpeg|png.
-
-    Returns:
-        success: True/False
-        path: full path to the image file (if found)
-        filename: filename only (if found)
-        embedding_path: path to the .npy embedding file (if exists)
-        error: error message (if not found)
+    Robustly maps "EMP-0118", "0118", and "118" back to the stored numeric ID.
     """
     ensure_storage_dir()
+    
+    # Standardize incoming string payload down to raw numbers
+    incoming_numeric_id = "".join(filter(str.isdigit, str(employee_id)))
+    if incoming_numeric_id:
+        target_id_int = int(incoming_numeric_id)
+    else:
+        target_id_int = None
+
     for fname in os.listdir(STORAGE_DIR):
         if not fname.lower().endswith((".jpg", ".jpeg", ".png")):
             continue
+            
         parts = fname.split("_")
-        if len(parts) >= 3 and parts[1] == str(employee_id):
-            full_path = os.path.join(STORAGE_DIR, fname)
-            emb_path = _embedding_path(full_path)
-            return {
-                "success": True,
-                "path": full_path,
-                "filename": fname,
-                "embedding_path": emb_path if os.path.exists(emb_path) else None,
-            }
+        if len(parts) >= 3:
+            # Check the stored filename segment (e.g., '118' or '119')
+            stored_file_id = parts[1]
+            stored_numeric_id = "".join(filter(str.isdigit, stored_file_id))
+            
+            # Match directly, or evaluate numeric equivalence (e.g., "0118" == 118)
+            is_match = (stored_file_id == str(employee_id)) or \
+                       (target_id_int is not None and stored_numeric_id and int(stored_numeric_id) == target_id_int)
+            
+            if is_match:
+                full_path = os.path.join(STORAGE_DIR, fname)
+                emb_path = _embedding_path(full_path)
+                return {
+                    "success": True,
+                    "path": full_path,
+                    "filename": fname,
+                    "embedding_path": emb_path if os.path.exists(emb_path) else None,
+                }
+                
     return {"success": False, "error": f"Stored face not found for employee {employee_id}"}
