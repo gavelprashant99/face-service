@@ -10,7 +10,6 @@ from utils.face_helper import (
     validate_file,
     detect_single_face,
     verify_faces,
-    check_liveness,
     check_image_quality,
     extract_embedding,
 )
@@ -19,6 +18,7 @@ from utils.local_storage import (
     store_embedding,
     load_embedding,
     delete_file_locally,
+    delete_employee_cache,
     get_local_path,
     sanitize_filename,
     find_employee_face,
@@ -50,7 +50,7 @@ def cleanup_files(*paths: str):
                 pass
 
 
-def resolve_stored_path(employee_id: str, stored_face_url: str = "") -> str:
+def resolve_stored_path(employee_id: str, stored_face_url: str = "") -> tuple:
     if not stored_face_url:
         return "", ""
 
@@ -61,10 +61,25 @@ def resolve_stored_path(employee_id: str, stored_face_url: str = "") -> str:
         return "", ""
 
     stored_path = get_local_path(safe_name)
-    if not os.path.exists(stored_path):
-        return "", ""
+    if os.path.exists(stored_path):
+        return stored_path, safe_name
 
-    return stored_path, safe_name
+    # Not found locally — fetch via HTTP from Laravel storage URL
+    # This is the industry-standard pattern: Python is stateless compute,
+    # Laravel is the single source of truth for all stored images.
+    try:
+        import requests as http_requests
+        resp = http_requests.get(stored_face_url, timeout=10)
+        resp.raise_for_status()
+        temp_dir = os.getenv("TEMP_FOLDER", "./temp")
+        temp_path = os.path.join(temp_dir, safe_name)
+        with open(temp_path, "wb") as f:
+            f.write(resp.content)
+        logger.info("Fetched stored face from URL: %s -> %s", stored_face_url, temp_path)
+        return temp_path, safe_name
+    except Exception as e:
+        logger.warning("Failed to fetch stored face from URL %s: %s", stored_face_url, e)
+        return "", ""
 
 
 @router.post("/register")
@@ -81,6 +96,10 @@ async def register_face(
             raise HTTPException(status_code=400, detail=error_msg)
 
         temp_path = save_temp_file(faceImage)
+
+        # Delete stale cached files before storing new ones
+        # Prevents orphaned .npy files from accumulating on re-registration
+        delete_employee_cache(employeeId)
 
         face_result = await asyncio.to_thread(detect_single_face, temp_path)
         if not face_result["success"]:
@@ -179,26 +198,8 @@ async def verify_face(
         if not face_result["success"]:
             raise HTTPException(status_code=400, detail=face_result["error"])
 
-        liveness_result = await asyncio.to_thread(check_liveness, temp_input_path)
-        if not liveness_result["success"]:
-            return {
-                "verified": False,
-                "is_real": False,
-                "distance": 1.0,
-                "confidence": 0.0,
-                "liveness_error": liveness_result["error"],
-                "message": "Liveness check unavailable. Real face required.",
-            }
-
-        if not liveness_result["is_real"]:
-            return {
-                "verified": False,
-                "is_real": False,
-                "distance": 1.0,
-                "confidence": 0.0,
-                "message": "Liveness check failed. Real face required.",
-            }
-
+        # Liveness is verified on-device by the mobile client before upload.
+        # Server only performs face-match here.
         verify_result = await asyncio.to_thread(
             verify_faces,
             temp_input_path,
@@ -212,7 +213,6 @@ async def verify_face(
         if not verify_result["verified"]:
             return {
                 "verified": False,
-                "is_real": True,
                 "distance": verify_result["distance"],
                 "confidence": verify_result["confidence"],
                 "message": "Face does not match registered employee.",
@@ -220,7 +220,6 @@ async def verify_face(
 
         return {
             "verified": True,
-            "is_real": True,
             "distance": verify_result["distance"],
             "confidence": verify_result["confidence"],
             "message": "Face verified successfully",
@@ -289,47 +288,4 @@ async def delete_face(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/liveness")
-@limiter.limit("30/minute")
-async def check_face_liveness(
-    request: Request,
-    faceImage: UploadFile = File(...),
-):
-    temp_path = None
-    try:
-        is_valid, error_msg = validate_file(faceImage.filename, faceImage.size)
-        if not is_valid:
-            raise HTTPException(status_code=400, detail=error_msg)
 
-        temp_path = save_temp_file(faceImage)
-
-        liveness_result = await asyncio.to_thread(check_liveness, temp_path)
-
-        if not liveness_result["success"]:
-            # Return a graceful response instead of a 400 error so the mobile
-            # app can display a user-friendly message through its normal flow.
-            return {
-                "is_real": False,
-                "confidence": 0.0,
-                "message": liveness_result["error"],
-            }
-
-        if not liveness_result["is_real"]:
-            return {
-                "is_real": False,
-                "confidence": liveness_result["confidence"],
-                "message": "Liveness check failed. Real face required.",
-            }
-
-        return {
-            "is_real": True,
-            "confidence": liveness_result["confidence"],
-            "message": "Human verified successfully",
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        cleanup_files(temp_path)

@@ -87,6 +87,52 @@ def get_local_path(filename: str) -> str:
     return os.path.join(STORAGE_DIR, filename)
 
 
+def delete_employee_cache(employee_id: str) -> dict:
+    """
+    Delete ALL cached face images and embeddings for an employee.
+    Called when an employee re-registers their face to prevent stale
+    .npy files from accumulating in the storage directory.
+    """
+    ensure_storage_dir()
+    incoming_numeric_id = "".join(filter(str.isdigit, str(employee_id)))
+    deleted_any = False
+
+    for fname in list(os.listdir(STORAGE_DIR)):
+        parts = fname.split("_")
+        if len(parts) < 3:
+            continue
+
+        stored_file_id = parts[1]
+        stored_numeric_id = "".join(filter(str.isdigit, stored_file_id))
+        is_match = (stored_file_id == str(employee_id)) or \
+                   (incoming_numeric_id and stored_numeric_id and int(stored_numeric_id) == int(incoming_numeric_id))
+
+        if not is_match:
+            continue
+
+        full_path = os.path.join(STORAGE_DIR, fname)
+        try:
+            if os.path.isfile(full_path):
+                os.remove(full_path)
+                deleted_any = True
+        except OSError:
+            pass
+
+        # Delete associated .npy embedding
+        emb_path = _embedding_path(full_path)
+        if os.path.exists(emb_path):
+            try:
+                os.remove(emb_path)
+            except OSError:
+                pass
+
+    return {
+        "success": True,
+        "deleted": deleted_any,
+        "message": f"Cache cleaned for employee {employee_id}",
+    }
+
+
 def find_employee_face(employee_id: str) -> dict:
     """
     Find the stored face image for an employee by employee ID.

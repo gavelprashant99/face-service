@@ -31,5 +31,4 @@ Thumbs.db
 # Other
 README.md
 test_verify.py
-requirements.txt
 docker-compose.yml

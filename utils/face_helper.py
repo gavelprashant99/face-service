@@ -28,20 +28,8 @@ def preload_models():
             enforce_detection=False,
         )
         logger.info("ArcFace model loaded successfully")
-    except Exception as e:
+    except Exception:
         logger.warning("ArcFace model preload warning", exc_info=True)
-
-    # Preload anti-spoofing model for liveness detection
-    try:
-        DeepFace.extract_faces(
-            img_path=dummy_path,
-            detector_backend="ssd",
-            enforce_detection=False,
-            anti_spoofing=True,
-        )
-        logger.info("Anti-spoofing model loaded successfully")
-    except Exception as e:
-        logger.warning("Anti-spoofing model preload warning (will use fallback)", exc_info=True)
     finally:
         if os.path.exists(dummy_path):
             os.remove(dummy_path)
@@ -204,59 +192,6 @@ def compare_embeddings(emb1: list, emb2: list) -> dict:
         "distance": round(distance, 4),
         "confidence": round(confidence, 4),
     }
-
-
-def check_liveness(image_path: str) -> dict:
-    try:
-        resize_for_processing(image_path, inplace=True)
-
-        # Try anti-spoofing with multiple backends
-        anti_spoofing_errors = []
-        faces = []
-
-        for backend in ("ssd", "opencv"):
-            try:
-                faces = DeepFace.extract_faces(
-                    img_path=image_path,
-                    detector_backend=backend,
-                    enforce_detection=True,
-                    anti_spoofing=True,
-                )
-                if faces:
-                    break
-            except Exception as e:
-                anti_spoofing_errors.append(f"{backend}: {str(e)}")
-
-        if faces:
-            # Anti-spoofing model worked — use its result
-            face = get_largest_face(faces)
-            is_real = face.get("is_real", False)
-            real_score = face.get("antispoof_score", face.get("real_score", 0.0))
-
-            return {
-                "success": True,
-                "is_real": bool(is_real),
-                "confidence": round(float(real_score), 4),
-            }
-
-        # Anti-spoofing model unavailable — fall back to face detection only
-        logger.warning("Anti-spoofing unavailable, falling back to face-only check. Errors: %s", anti_spoofing_errors)
-
-        # Verify a face can still be detected (ensures it's not a blank image)
-        try:
-            detect_result = detect_single_face(image_path)
-            if not detect_result["success"]:
-                return {"success": False, "error": detect_result["error"]}
-        except Exception as e:
-            return {"success": False, "error": f"Face detection failed: {e}"}
-
-        return {
-            "success": True,
-            "is_real": True,
-            "confidence": 0.5,
-        }
-    except Exception as e:
-        return {"success": False, "error": str(e)}
 
 
 def verify_faces(image_path_1: str, image_path_2: str, stored_embedding_path: str = None) -> dict:
