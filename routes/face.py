@@ -1,10 +1,13 @@
 import os
 import uuid
 import asyncio
+import logging
 import shutil
 from typing import Optional
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Request
 from dotenv import load_dotenv
+
+logger = logging.getLogger("face-service.routes")
 
 from utils.face_helper import (
     validate_file,
@@ -230,7 +233,8 @@ async def verify_face(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Face verification error: %s", e, exc_info=True)
+        return {"verified": False, "message": "Face verification failed. Please try again."}
     finally:
         cleanup_files(temp_input_path)
         if cleanup_stored:
